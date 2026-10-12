@@ -563,7 +563,7 @@ static USBH_StatusTypeDef USBH_AUDIO_CSRequest(USBH_HandleTypeDef *phost,
       if (req_status != USBH_BUSY)
       {
         AUDIO_Handle->cs_req_state = AUDIO_REQ_GET_MIN_VOLUME;
-        VolumeCtl = LE16(&(AUDIO_Handle->mem[0]));
+        VolumeCtl = LE16((uint8_t *)(void *)&AUDIO_Handle->mem[0]);
         AUDIO_Handle->headphone.attribute.volume = (uint32_t)VolumeCtl;
       }
       break;
@@ -578,7 +578,7 @@ static USBH_StatusTypeDef USBH_AUDIO_CSRequest(USBH_HandleTypeDef *phost,
       if (req_status != USBH_BUSY)
       {
         AUDIO_Handle->cs_req_state = AUDIO_REQ_GET_MAX_VOLUME;
-        VolumeCtl = LE16(&(AUDIO_Handle->mem[0]));
+        VolumeCtl = LE16((uint8_t *)(void *)&AUDIO_Handle->mem[0]);
         AUDIO_Handle->headphone.attribute.volumeMin = (uint32_t)VolumeCtl;
       }
       break;
@@ -593,7 +593,7 @@ static USBH_StatusTypeDef USBH_AUDIO_CSRequest(USBH_HandleTypeDef *phost,
       if (req_status != USBH_BUSY)
       {
         AUDIO_Handle->cs_req_state = AUDIO_REQ_GET_RESOLUTION;
-        VolumeCtl = LE16(&(AUDIO_Handle->mem[0]));
+        VolumeCtl = LE16((uint8_t *)(void *)&AUDIO_Handle->mem[0]);
         AUDIO_Handle->headphone.attribute.volumeMax = (uint32_t)VolumeCtl;
 
         if (AUDIO_Handle->headphone.attribute.volumeMax < AUDIO_Handle->headphone.attribute.volumeMin)
@@ -613,7 +613,7 @@ static USBH_StatusTypeDef USBH_AUDIO_CSRequest(USBH_HandleTypeDef *phost,
       if (req_status != USBH_BUSY)
       {
         AUDIO_Handle->cs_req_state = AUDIO_REQ_CS_IDLE;
-        ResolutionCtl = LE16(&AUDIO_Handle->mem[0]);
+        ResolutionCtl = LE16((uint8_t *)(void *)&AUDIO_Handle->mem[0]);
         AUDIO_Handle->headphone.attribute.resolution = (uint32_t)ResolutionCtl;
       }
       break;
@@ -1635,7 +1635,7 @@ static USBH_StatusTypeDef USBH_AUDIO_Control(USBH_HandleTypeDef *phost)
     case AUDIO_CONTROL_CHANGE:
       if (USBH_LL_GetURBState(phost, AUDIO_Handle->control.Pipe) == USBH_URB_DONE)
       {
-        attribute = LE16(&AUDIO_Handle->mem[0]);
+        attribute = LE16((uint8_t *)(void *)&AUDIO_Handle->mem[0]);
         if (USBH_AUDIO_SetControlAttribute(phost, (uint8_t)attribute) == USBH_BUSY)
         {
           break;
@@ -2220,4 +2220,3 @@ __weak void USBH_AUDIO_BufferEmptyCallback(USBH_HandleTypeDef *phost)
 /**
   * @}
   */
-
