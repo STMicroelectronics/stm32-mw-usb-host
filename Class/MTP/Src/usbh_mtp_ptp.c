@@ -88,8 +88,8 @@ static void PTP_GetObjectInfo(USBH_HandleTypeDef *phost, PTP_ObjectInfoTypedef *
 static void PTP_GetObjectPropDesc(USBH_HandleTypeDef *phost, PTP_ObjectPropDescTypeDef *opd, uint32_t opdlen);
 static void PTP_DecodeDeviceInfo(USBH_HandleTypeDef *phost, PTP_DeviceInfoTypedef *dev_info);
 
-static void PTP_GetDevicePropValue(USBH_HandleTypeDef *phost, uint32_t *offset,
-                                   uint32_t total, PTP_PropertyValueTypedef *value, uint16_t datatype);
+static uint8_t PTP_GetDevicePropValue(USBH_HandleTypeDef *phost, uint32_t *offset,
+                                      uint32_t total, PTP_PropertyValueTypedef *value, uint16_t datatype);
 
 static uint32_t PTP_GetObjectPropList(USBH_HandleTypeDef *phost,
                                       MTP_PropertiesTypedef *props,
@@ -97,6 +97,8 @@ static uint32_t PTP_GetObjectPropList(USBH_HandleTypeDef *phost,
                                       uint32_t max_props);
 
 static void PTP_BufferFullCallback(USBH_HandleTypeDef *phost);
+static uint16_t PTP_GetDataOutXferLen(MTP_HandleTypeDef *MTP_Handle);
+static uint32_t PTP_GetReceivedPayloadLen(MTP_HandleTypeDef *MTP_Handle);
 static uint32_t PTP_RemBytes(uint32_t base);
 static void PTP_GetString(uint8_t *str, uint8_t *data, uint16_t *len, uint16_t dest_max, uint32_t data_size);
 static uint32_t PTP_GetArray16(uint16_t *array, uint8_t *data, uint32_t offset, uint32_t array_max, uint32_t data_size);
@@ -131,6 +133,7 @@ USBH_StatusTypeDef USBH_PTP_Init(USBH_HandleTypeDef *phost)
   MTP_Handle->ptp.state = PTP_IDLE;
   MTP_Handle->ptp.req_state = PTP_REQ_SEND;
   MTP_Handle->ptp.object_max = 0U;
+  MTP_Handle->ptp.info_valid = 0U;
 
   return USBH_OK;
 }
@@ -217,7 +220,7 @@ USBH_StatusTypeDef USBH_PTP_Process(USBH_HandleTypeDef *phost)
 
       (void)USBH_BulkSendData(phost,
                               MTP_Handle->ptp.data_ptr,
-                              MTP_Handle->DataOutEpSize,
+                              PTP_GetDataOutXferLen(MTP_Handle),
                               MTP_Handle->DataOutPipe,
                               1U);
 
@@ -253,7 +256,7 @@ USBH_StatusTypeDef USBH_PTP_Process(USBH_HandleTypeDef *phost)
         {
           (void)USBH_BulkSendData(phost,
                                   MTP_Handle->ptp.data_ptr,
-                                  MTP_Handle->DataOutEpSize,
+                                  PTP_GetDataOutXferLen(MTP_Handle),
                                   MTP_Handle->DataOutPipe,
                                   1U);
         }
@@ -325,16 +328,16 @@ USBH_StatusTypeDef USBH_PTP_Process(USBH_HandleTypeDef *phost)
               MTP_Handle->ptp.data_length = PTP_USB_BULK_HS_MAX_PACKET_LEN_READ;
             }
           }
-          else if (MTP_Handle->ptp.object_max != 0U)
-          {
-            if (MTP_Handle->ptp.data_length > (MTP_Handle->ptp.object_max + PTP_USB_BULK_HDR_LEN))
-            {
-              MTP_Handle->ptp.data_length = MTP_Handle->ptp.object_max + PTP_USB_BULK_HDR_LEN;
-            }
-          }
           else
           {
-          	/* .. */
+            /* The object does not fit in the caller buffer: the device still sends the
+               whole data phase, so read it in data_container and fail the operation.
+               Compare payload sizes so that object_max + header cannot wrap */
+            if ((MTP_Handle->ptp.data_length > PTP_USB_BULK_HDR_LEN) &&
+                ((MTP_Handle->ptp.data_length - PTP_USB_BULK_HDR_LEN) > MTP_Handle->ptp.object_max))
+            {
+              MTP_Handle->ptp.data_discard = 1U;
+            }
           }
 
           MTP_Handle->ptp.iteration = 0U;
@@ -352,10 +355,18 @@ USBH_StatusTypeDef USBH_PTP_Process(USBH_HandleTypeDef *phost)
           {
             MTP_Handle->ptp.data_length -= len;
           }
-          
+
           MTP_Handle->ptp.data_packet += len;
 
-          if (MTP_Handle->ptp.data_packet >= PTP_USB_BULK_PAYLOAD_LEN_READ)
+          if (MTP_Handle->ptp.data_discard != 0U)
+          {
+            /* Dropped data: always received at the start of data_container */
+            MTP_Handle->ptp.data_ptr = (uint8_t *)(void *) & (MTP_Handle->ptp.data_container);
+            MTP_Handle->ptp.data_packet = 0U;
+          }
+
+          /* data_container is full: data_packet also counts its 12-byte header */
+          if (MTP_Handle->ptp.data_packet >= PTP_USB_BULK_HS_MAX_PACKET_LEN_READ)
           {
             PTP_BufferFullCallback(phost);
             MTP_Handle->ptp.data_packet = 0U;
@@ -371,14 +382,14 @@ USBH_StatusTypeDef USBH_PTP_Process(USBH_HandleTypeDef *phost)
               rx_size = (uint16_t)MTP_Handle->ptp.data_length;
             }
 
-            /* Bytes are still expected: continue receiving data. For opcodes
-               whose buffer is the fixed-size PTP data container (the callback
-               does not redirect data_ptr to a larger object buffer), the
-               clamped data_length guarantees data_ptr stays inside the
-               container. */
+            /* Bytes are still expected: continue receiving data, but never
+               request more than the bytes still remaining in this transfer
+               (rx_size), or a device that keeps sending data past its own
+               declared/bounded length can drive data_ptr past the end of
+               the destination buffer. */
             (void)USBH_BulkReceiveData(phost,
                                        MTP_Handle->ptp.data_ptr,
-                                       MTP_Handle->DataInEpSize,
+                                       rx_size,
                                        MTP_Handle->DataInPipe);
 
 #if defined (USBH_IN_NAK_PROCESS) && (USBH_IN_NAK_PROCESS == 1U)
@@ -446,9 +457,10 @@ USBH_StatusTypeDef USBH_PTP_Process(USBH_HandleTypeDef *phost)
       break;
 
     case PTP_RESPONSE_STATE:
+      /* A response container has at most 5 parameters: never receive more than its size */
       (void)USBH_BulkReceiveData(phost,
                                  (uint8_t *)(void *) & (MTP_Handle->ptp.resp_container),
-                                 PTP_USB_BULK_REQ_RESP_MAX_LEN,
+                                 (uint16_t)sizeof(MTP_Handle->ptp.resp_container),
                                  MTP_Handle->DataInPipe);
 
       MTP_Handle->ptp.state = PTP_RESPONSE_WAIT_STATE;
@@ -465,7 +477,8 @@ USBH_StatusTypeDef USBH_PTP_Process(USBH_HandleTypeDef *phost)
       {
         (void)USBH_PTP_GetResponse(phost, &ptp_container);
 
-        if (ptp_container.Code == PTP_RC_OK)
+        /* An object larger than the caller buffer was dropped: the operation fails */
+        if ((ptp_container.Code == PTP_RC_OK) && (MTP_Handle->ptp.data_discard == 0U))
         {
           status = USBH_OK;
         }
@@ -528,6 +541,7 @@ USBH_StatusTypeDef USBH_PTP_SendRequest(USBH_HandleTypeDef *phost, PTP_Container
 
   /* Clear PTP Data container*/
   (void)USBH_memset(&(MTP_Handle->ptp.op_container), 0, sizeof(PTP_OpContainerTypedef));
+  MTP_Handle->ptp.data_discard = 0U;
 
   /* build appropriate USB container */
   MTP_Handle->ptp.op_container.length = PTP_USB_BULK_REQ_LEN - ((sizeof(uint32_t) * (5U - (uint32_t)req->Nparam)));
@@ -568,6 +582,54 @@ USBH_StatusTypeDef USBH_PTP_GetResponse(USBH_HandleTypeDef *phost, PTP_Container
 }
 
 /**
+  * @brief  PTP_GetDataOutXferLen
+  *         Length of the next data phase OUT transfer: the endpoint size,
+  *         limited to the number of bytes still to send
+  * @param  MTP_Handle: MTP handle
+  * @retval Length to send
+  */
+static uint16_t PTP_GetDataOutXferLen(MTP_HandleTypeDef *MTP_Handle)
+{
+  uint32_t len = MTP_Handle->DataOutEpSize;
+
+  if (len > MTP_Handle->ptp.data_length)
+  {
+    len = MTP_Handle->ptp.data_length;
+  }
+
+  return (uint16_t)len;
+}
+
+/**
+  * @brief  PTP_GetReceivedPayloadLen
+  *         Number of payload bytes received in the data container by the
+  *         last data IN phase of a non-streaming operation. data_length is
+  *         set from the container length (limited to the container size)
+  *         when the first packet is received and reduced by each packet.
+  * @param  MTP_Handle: MTP handle
+  * @retval Number of valid bytes in data_container.payload.data
+  */
+static uint32_t PTP_GetReceivedPayloadLen(MTP_HandleTypeDef *MTP_Handle)
+{
+  uint32_t expected = MTP_Handle->ptp.data_container.length;
+  uint32_t received;
+
+  if (expected > PTP_USB_BULK_HS_MAX_PACKET_LEN_READ)
+  {
+    expected = PTP_USB_BULK_HS_MAX_PACKET_LEN_READ;
+  }
+
+  if (MTP_Handle->ptp.data_length > expected)
+  {
+    return 0U;
+  }
+
+  received = expected - MTP_Handle->ptp.data_length;
+
+  return (received > PTP_USB_BULK_HDR_LEN) ? (received - PTP_USB_BULK_HDR_LEN) : 0U;
+}
+
+/**
   * @brief  The function informs user that data buffer is full
   *  @param  phost: host handle
   * @retval None
@@ -575,6 +637,7 @@ USBH_StatusTypeDef USBH_PTP_GetResponse(USBH_HandleTypeDef *phost, PTP_Container
 static void PTP_BufferFullCallback(USBH_HandleTypeDef *phost)
 {
   MTP_HandleTypeDef *MTP_Handle = (MTP_HandleTypeDef *)phost->pActiveClassData;
+  uint32_t payload_len;
 
   switch (MTP_Handle->ptp.op_container.code)
   {
@@ -588,9 +651,17 @@ static void PTP_BufferFullCallback(USBH_HandleTypeDef *phost)
       /* first packet is in the PTP data payload buffer */
       if (MTP_Handle->ptp.iteration == 0U)
       {
+        payload_len = PTP_USB_BULK_PAYLOAD_LEN_READ;
+
+        /* Never more than the caller object buffer capacity, nothing when it is 0 */
+        if (payload_len > MTP_Handle->ptp.object_max)
+        {
+          payload_len = MTP_Handle->ptp.object_max;
+        }
+
         /* copy it to object */
         (void)USBH_memcpy(MTP_Handle->ptp.object_ptr, MTP_Handle->ptp.data_container.payload.data,
-                          PTP_USB_BULK_PAYLOAD_LEN_READ);
+                          payload_len);
 
         /* next packet should be directly copied to object */
         MTP_Handle->ptp.data_ptr = (MTP_Handle->ptp.object_ptr + PTP_USB_BULK_PAYLOAD_LEN_READ);
@@ -749,13 +820,16 @@ static void PTP_GetObjectInfo(USBH_HandleTypeDef *phost, PTP_ObjectInfoTypedef *
   object_info->StorageID = LE32(&data[PTP_oi_StorageID]);
   object_info->ObjectFormat = LE16(&data[PTP_oi_ObjectFormat]);
   object_info->ProtectionStatus = LE16(&data[PTP_oi_ProtectionStatus]);
-  object_info->ObjectCompressedSize = LE64(&data[PTP_oi_ObjectCompressedSize]);
+  object_info->ObjectCompressedSize = LE32(&data[PTP_oi_ObjectCompressedSize]);
 
-  /* For Samsung Galaxy */
+  /* Some devices return a non-standard ObjectInfo layout in which fields after the
+     32-bit ObjectCompressedSize are shifted by four bytes. Detect the shifted
+     filename length and parse the remaining fields from the adjusted layout. */
   if ((data[PTP_oi_filenamelen] == 0U) && (data[PTP_oi_filenamelen + 4U] != 0U))
   {
     data += 4;
   }
+
   object_info->ThumbFormat = LE16(&data[PTP_oi_ThumbFormat]);
   object_info->ThumbCompressedSize = LE32(&data[PTP_oi_ThumbCompressedSize]);
   object_info->ThumbPixWidth = LE32(&data[PTP_oi_ThumbPixWidth]);
@@ -767,6 +841,7 @@ static void PTP_GetObjectInfo(USBH_HandleTypeDef *phost, PTP_ObjectInfoTypedef *
   object_info->AssociationType = LE16(&data[PTP_oi_AssociationType]);
   object_info->AssociationDesc = LE32(&data[PTP_oi_AssociationDesc]);
   object_info->SequenceNumber = LE32(&data[PTP_oi_SequenceNumber]);
+
   PTP_GetString(object_info->Filename, &data[PTP_oi_filenamelen], &filenamelen, PTP_MAX_STR_SIZE,
                 PTP_RemBytes((uint32_t)(data - MTP_Handle->ptp.data_container.payload.data) + PTP_oi_filenamelen));
 }
@@ -793,7 +868,7 @@ static void PTP_GetObjectPropDesc(USBH_HandleTypeDef *phost, PTP_ObjectPropDescT
   opd->GetSet = *(uint8_t *)(&data[PTP_opd_GetSet]);
 
   offset = PTP_opd_FactoryDefaultValue;
-  PTP_GetDevicePropValue(phost, &offset, opdlen, &opd->FactoryDefaultValue, opd->DataType);
+  (void)PTP_GetDevicePropValue(phost, &offset, opdlen, &opd->FactoryDefaultValue, opd->DataType);
 
   /* GroupCode (4) + FormFlag (1) must fit in the buffer before being read. */
   if ((offset > limit) || ((limit - offset) < (sizeof(uint32_t) + sizeof(uint8_t))))
@@ -810,9 +885,9 @@ static void PTP_GetObjectPropDesc(USBH_HandleTypeDef *phost, PTP_ObjectPropDescT
   switch (opd->FormFlag)
   {
     case PTP_OPFF_Range:
-      PTP_GetDevicePropValue(phost, &offset, opdlen, &opd->FORM.Range.MinimumValue, opd->DataType);
-      PTP_GetDevicePropValue(phost, &offset, opdlen, &opd->FORM.Range.MaximumValue, opd->DataType);
-      PTP_GetDevicePropValue(phost, &offset, opdlen, &opd->FORM.Range.StepSize, opd->DataType);
+      (void)PTP_GetDevicePropValue(phost, &offset, opdlen, &opd->FORM.Range.MinimumValue, opd->DataType);
+      (void)PTP_GetDevicePropValue(phost, &offset, opdlen, &opd->FORM.Range.MaximumValue, opd->DataType);
+      (void)PTP_GetDevicePropValue(phost, &offset, opdlen, &opd->FORM.Range.StepSize, opd->DataType);
       break;
 
     case PTP_OPFF_Enumeration:
@@ -833,9 +908,16 @@ static void PTP_GetObjectPropDesc(USBH_HandleTypeDef *phost, PTP_ObjectPropDescT
           break;
         }
 
-        PTP_GetDevicePropValue(phost, &offset, opdlen, &opd->FORM.Enum.SupportedValue[i], opd->DataType);
+        if (PTP_GetDevicePropValue(phost, &offset, opdlen, &opd->FORM.Enum.SupportedValue[i], opd->DataType) == 0U)
+        {
+          break;
+        }
       }
+
+      /* Report only the values stored in SupportedValue[] */
+      opd->FORM.Enum.NumberOfValues = (uint16_t)i;
       break;
+
     default:
       break;
   }
@@ -846,13 +928,13 @@ static void PTP_GetObjectPropDesc(USBH_HandleTypeDef *phost, PTP_ObjectPropDescT
   *         Gets objectInfo and fills object_info structure.
   * @param  phost: Host handle
   * @param  opd: object prop descriptor structure
-  * @retval None
+  * @retval 1 when a value was decoded, 0 when not enough data or unknown type
   */
-static void PTP_GetDevicePropValue(USBH_HandleTypeDef *phost,
-                                   uint32_t *offset,
-                                   uint32_t total,
-                                   PTP_PropertyValueTypedef *value,
-                                   uint16_t datatype)
+static uint8_t PTP_GetDevicePropValue(USBH_HandleTypeDef *phost,
+                                      uint32_t *offset,
+                                      uint32_t total,
+                                      PTP_PropertyValueTypedef *value,
+                                      uint16_t datatype)
 {
   MTP_HandleTypeDef    *MTP_Handle = (MTP_HandleTypeDef *)phost->pActiveClassData;
   uint8_t *data = MTP_Handle->ptp.data_container.payload.data;
@@ -895,7 +977,7 @@ static void PTP_GetDevicePropValue(USBH_HandleTypeDef *phost,
     if ((*offset > limit) || ((limit - *offset) < width))
     {
       *offset = limit;
-      return;
+      return 0U;
     }
   }
 
@@ -948,8 +1030,10 @@ static void PTP_GetDevicePropValue(USBH_HandleTypeDef *phost,
       *offset += (uint32_t)(len * 2U) + 1U;
       break;
     default:
-      break;
+      return 0U;
   }
+
+  return 1U;
 }
 
 
@@ -968,7 +1052,7 @@ static uint32_t PTP_GetObjectPropList(USBH_HandleTypeDef *phost,
   MTP_HandleTypeDef    *MTP_Handle = (MTP_HandleTypeDef *)phost->pActiveClassData;
   uint8_t *data = MTP_Handle->ptp.data_container.payload.data;
   uint32_t prop_count;
-  uint32_t offset = 0U, i;
+  uint32_t offset = 0U, start, i;
 
   prop_count = LE32(data);
 
@@ -994,7 +1078,7 @@ static uint32_t PTP_GetObjectPropList(USBH_HandleTypeDef *phost,
   {
     if (len < sizeof(uint32_t))
     {
-      return prop_count;
+      return i;
     }
 
     props[i].ObjectHandle = LE32(data);
@@ -1003,7 +1087,7 @@ static uint32_t PTP_GetObjectPropList(USBH_HandleTypeDef *phost,
 
     if (len < sizeof(uint16_t))
     {
-      return prop_count;
+      return i;
     }
 
     props[i].property = LE16(data);
@@ -1012,24 +1096,26 @@ static uint32_t PTP_GetObjectPropList(USBH_HandleTypeDef *phost,
 
     if (len < sizeof(uint16_t))
     {
-      return prop_count;
+      return i;
     }
 
     props[i].datatype = LE16(data);
     data += sizeof(uint16_t);
     len -= sizeof(uint16_t);
 
-    offset = 0U;
+    /* The value starts at the current position in the payload */
+    offset = (uint32_t)(data - MTP_Handle->ptp.data_container.payload.data);
+    start = offset;
 
-    PTP_GetDevicePropValue(phost, &offset, len, &props[i].propval, props[i].datatype);
+    (void)PTP_GetDevicePropValue(phost, &offset, start + len, &props[i].propval, props[i].datatype);
 
-    if (offset > len)
+    if ((offset - start) > len)
     {
-      return prop_count;
+      return i;
     }
-    
-    data += offset;
-    len -= offset;
+
+    data += (offset - start);
+    len -= (offset - start);
   }
 
   return prop_count;
@@ -1136,7 +1222,7 @@ static uint32_t PTP_GetArray16(uint16_t *array, uint8_t *data, uint32_t offset, 
       break;
     }
 
-    array[idx] = (uint16_t)data[src];
+    array[idx] = LE16(&data[src]);
     idx++;
   }
   return idx;
@@ -1657,6 +1743,12 @@ USBH_StatusTypeDef USBH_PTP_GetObjectInfo(USBH_HandleTypeDef *phost,
       if (status == USBH_OK)
       {
         PTP_GetObjectInfo(phost, object_info);
+
+        /* Keep the object size: it bounds a following USBH_PTP_GetObject on this handle */
+        MTP_Handle->ptp.info_handle = handle;
+        MTP_Handle->ptp.info_size = (object_info->ObjectCompressedSize > 0xFFFFFFFFU) ?
+                                    0xFFFFFFFFU : (uint32_t)object_info->ObjectCompressedSize;
+        MTP_Handle->ptp.info_valid = 1U;
       }
       break;
 
@@ -1721,8 +1813,17 @@ USBH_StatusTypeDef USBH_PTP_DeleteObject(USBH_HandleTypeDef *phost,
 /**
   * @brief  USBH_PTP_GetObject
   *         Gets object
+  *         The object buffer must hold USBH_PTP_GETOBJECT_MAX_SIZE bytes
+  *         (default PTP_USB_BULK_PAYLOAD_LEN_READ): no more than that is
+  *         written, whatever the device declares. When USBH_PTP_GetObjectInfo
+  *         was called for the same handle before, no more than the object size
+  *         it returned is written either. A larger object is read but not
+  *         written, and USBH_FAIL is returned: define
+  *         USBH_PTP_GETOBJECT_MAX_SIZE to the object buffer size, or use
+  *         USBH_PTP_GetPartialObject with an explicit buffer size.
   * @param  phost: Host handle
-  * @param  dev_info: Device info structure
+  * @param  handle: Object handle
+  * @param  object: Object buffer
   * @retval USBH Status
   */
 USBH_StatusTypeDef USBH_PTP_GetObject(USBH_HandleTypeDef *phost,
@@ -1732,6 +1833,8 @@ USBH_StatusTypeDef USBH_PTP_GetObject(USBH_HandleTypeDef *phost,
   USBH_StatusTypeDef status = USBH_BUSY;
   MTP_HandleTypeDef *MTP_Handle = (MTP_HandleTypeDef *)phost->pActiveClassData;
   PTP_ContainerTypedef ptp_container;
+  uint32_t app_max;
+  uint8_t info_size_known;
 
   switch (MTP_Handle->ptp.req_state)
   {
@@ -1746,7 +1849,23 @@ USBH_StatusTypeDef USBH_PTP_GetObject(USBH_HandleTypeDef *phost,
 
       /* set object control params */
       MTP_Handle->ptp.object_ptr = object;
-      MTP_Handle->ptp.object_max = 0U;
+      info_size_known = ((MTP_Handle->ptp.info_valid != 0U) &&
+                         (MTP_Handle->ptp.info_handle == handle)) ? 1U : 0U;
+      MTP_Handle->ptp.object_max = (info_size_known != 0U) ? MTP_Handle->ptp.info_size : 0U;
+
+      /* The application object buffer size, when configured, is never exceeded */
+      app_max = (uint32_t)(USBH_PTP_GETOBJECT_MAX_SIZE);
+      if ((app_max != 0U) &&
+          ((info_size_known == 0U) || (MTP_Handle->ptp.object_max > app_max)))
+      {
+        MTP_Handle->ptp.object_max = app_max;
+      }
+
+      /* No size known for this handle: no more than one data container payload */
+      if ((info_size_known == 0U) && (MTP_Handle->ptp.object_max == 0U))
+      {
+        MTP_Handle->ptp.object_max = PTP_USB_BULK_PAYLOAD_LEN_READ;
+      }
 
       /* Fill operation request params */
       ptp_container.Code = PTP_OC_GetObject;
@@ -1786,12 +1905,17 @@ USBH_StatusTypeDef USBH_PTP_GetObject(USBH_HandleTypeDef *phost,
           {
             payload_len = 0U;
           }
-          
+
           if (payload_len > PTP_USB_BULK_PAYLOAD_LEN_READ)
           {
             payload_len = PTP_USB_BULK_PAYLOAD_LEN_READ;
           }
-          
+
+          if (payload_len > MTP_Handle->ptp.object_max)
+          {
+            payload_len = MTP_Handle->ptp.object_max;
+          }
+
           (void)USBH_memcpy(MTP_Handle->ptp.object_ptr,
                             MTP_Handle->ptp.data_container.payload.data,
                             payload_len);
@@ -1822,6 +1946,7 @@ USBH_StatusTypeDef USBH_PTP_GetPartialObject(USBH_HandleTypeDef *phost,
   USBH_StatusTypeDef status = USBH_BUSY;
   MTP_HandleTypeDef *MTP_Handle = (MTP_HandleTypeDef *)phost->pActiveClassData;
   PTP_ContainerTypedef ptp_container;
+  uint32_t payload_len;
 
   switch (MTP_Handle->ptp.req_state)
   {
@@ -1868,20 +1993,21 @@ USBH_StatusTypeDef USBH_PTP_GetPartialObject(USBH_HandleTypeDef *phost,
         /* first packet is in the PTP data payload buffer */
         if (MTP_Handle->ptp.iteration == 0U)
         {
-          uint32_t copy_len = *len;
-          if (copy_len > PTP_USB_BULK_PAYLOAD_LEN_READ)
+          payload_len = *len;
+
+          if (payload_len > PTP_USB_BULK_PAYLOAD_LEN_READ)
           {
-            copy_len = PTP_USB_BULK_PAYLOAD_LEN_READ;
+            payload_len = PTP_USB_BULK_PAYLOAD_LEN_READ;
           }
 
-          if (copy_len > maxbytes)
+          if (payload_len > maxbytes)
           {
-            copy_len = maxbytes;
+            payload_len = maxbytes;
           }
 
           /* copy it to object */
           (void)USBH_memcpy(MTP_Handle->ptp.object_ptr,
-                            MTP_Handle->ptp.data_container.payload.data, copy_len);
+                            MTP_Handle->ptp.data_container.payload.data, payload_len);
         }
       }
       break;
@@ -2008,7 +2134,7 @@ USBH_StatusTypeDef USBH_PTP_GetObjectPropDesc(USBH_HandleTypeDef *phost,
 
       if (status == USBH_OK)
       {
-        PTP_GetObjectPropDesc(phost, opd, MTP_Handle->ptp.data_length);
+        PTP_GetObjectPropDesc(phost, opd, PTP_GetReceivedPayloadLen(MTP_Handle));
       }
       break;
 
@@ -2030,12 +2156,10 @@ USBH_StatusTypeDef USBH_PTP_GetObjectPropList(USBH_HandleTypeDef *phost,
                                               MTP_PropertiesTypedef *pprops,
                                               uint32_t *nrofprops)
 {
-  /* Prevent unused argument(s) compilation warning */
-  UNUSED(nrofprops);
-
   USBH_StatusTypeDef status = USBH_BUSY;
   MTP_HandleTypeDef *MTP_Handle = (MTP_HandleTypeDef *)phost->pActiveClassData;
   PTP_ContainerTypedef ptp_container;
+  uint32_t prop_count;
 
   switch (MTP_Handle->ptp.req_state)
   {
@@ -2047,10 +2171,6 @@ USBH_StatusTypeDef USBH_PTP_GetObjectPropList(USBH_HandleTypeDef *phost,
       MTP_Handle->ptp.data_length = 0U;
       MTP_Handle->ptp.data_packet_counter = 0U;
       MTP_Handle->ptp.data_packet = 0U;
-
-      /* copy first packet of the object into data container */
-      (void)USBH_memcpy(MTP_Handle->ptp.data_container.payload.data,
-                        MTP_Handle->ptp.object_ptr, PTP_USB_BULK_PAYLOAD_LEN_READ);
 
       /* Fill operation request params */
       ptp_container.Code = PTP_OC_GetObjPropList;
@@ -2081,7 +2201,13 @@ USBH_StatusTypeDef USBH_PTP_GetObjectPropList(USBH_HandleTypeDef *phost,
 
       if (status == USBH_OK)
       {
-        (void)PTP_GetObjectPropList(phost, pprops, MTP_Handle->ptp.data_length, PTP_MAX_NUM_PROPS);
+        prop_count = PTP_GetObjectPropList(phost, pprops, PTP_GetReceivedPayloadLen(MTP_Handle),
+                                           PTP_MAX_NUM_PROPS);
+
+        if (nrofprops != NULL)
+        {
+          *nrofprops = prop_count;
+        }
       }
       break;
 
@@ -2171,6 +2297,5 @@ USBH_StatusTypeDef USBH_PTP_SendObject(USBH_HandleTypeDef *phost,
 /**
   * @}
   */
-
 
 

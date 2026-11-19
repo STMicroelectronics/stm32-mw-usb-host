@@ -81,6 +81,8 @@ EndBSPDependencies */
   */
 static USBH_StatusTypeDef USBH_MSC_BOT_Abort(USBH_HandleTypeDef *phost, uint8_t lun, uint8_t dir);
 static BOT_CSWStatusTypeDef USBH_MSC_DecodeCSW(USBH_HandleTypeDef *phost);
+static uint16_t USBH_MSC_BOT_GetInXferLen(MSC_HandleTypeDef *MSC_Handle);
+static uint16_t USBH_MSC_BOT_GetOutXferLen(MSC_HandleTypeDef *MSC_Handle);
 /**
   * @}
   */
@@ -97,6 +99,42 @@ static BOT_CSWStatusTypeDef USBH_MSC_DecodeCSW(USBH_HandleTypeDef *phost);
 /** @defgroup USBH_MSC_BOT_Private_Functions
   * @{
   */
+
+/**
+  * @brief  USBH_MSC_BOT_GetInXferLen
+  *         Computes the length of the Bulk IN data stage transfer.
+  * @param  MSC_Handle: MSC handle
+  * @retval Length to request for the Bulk IN transfer
+  */
+static uint16_t USBH_MSC_BOT_GetInXferLen(MSC_HandleTypeDef *MSC_Handle)
+{
+  uint32_t len = MSC_Handle->InEpSize;
+
+  if (len > MSC_Handle->hbot.cbw.field.DataTransferLength)
+  {
+    len = MSC_Handle->hbot.cbw.field.DataTransferLength;
+  }
+
+  return (uint16_t)len;
+}
+
+/**
+  * @brief  USBH_MSC_BOT_GetOutXferLen
+  *         Computes the length of the Bulk OUT data stage transfer.
+  * @param  MSC_Handle: MSC handle
+  * @retval Length to send in the Bulk OUT transfer
+  */
+static uint16_t USBH_MSC_BOT_GetOutXferLen(MSC_HandleTypeDef *MSC_Handle)
+{
+  uint32_t len = MSC_Handle->OutEpSize;
+
+  if (len > MSC_Handle->hbot.cbw.field.DataTransferLength)
+  {
+    len = MSC_Handle->hbot.cbw.field.DataTransferLength;
+  }
+
+  return (uint16_t)len;
+}
 
 /**
   * @brief  USBH_MSC_BOT_REQ_Reset
@@ -243,7 +281,7 @@ USBH_StatusTypeDef USBH_MSC_BOT_Process(USBH_HandleTypeDef *phost, uint8_t lun)
 
       /* Send first packet */
       (void)USBH_BulkReceiveData(phost, MSC_Handle->hbot.pbuf,
-                                 MSC_Handle->InEpSize, MSC_Handle->InPipe);
+                                 USBH_MSC_BOT_GetInXferLen(MSC_Handle), MSC_Handle->InPipe);
 
 #if defined (USBH_IN_NAK_PROCESS) && (USBH_IN_NAK_PROCESS == 1U)
       phost->NakTimer = phost->Timer;
@@ -275,7 +313,7 @@ USBH_StatusTypeDef USBH_MSC_BOT_Process(USBH_HandleTypeDef *phost, uint8_t lun)
         {
           /* Send next packet */
           (void)USBH_BulkReceiveData(phost, MSC_Handle->hbot.pbuf,
-                                     MSC_Handle->InEpSize, MSC_Handle->InPipe);
+                                     USBH_MSC_BOT_GetInXferLen(MSC_Handle), MSC_Handle->InPipe);
 
 #if defined (USBH_IN_NAK_PROCESS) && (USBH_IN_NAK_PROCESS == 1U)
            phost->NakTimer = phost->Timer;
@@ -331,7 +369,7 @@ USBH_StatusTypeDef USBH_MSC_BOT_Process(USBH_HandleTypeDef *phost, uint8_t lun)
     case BOT_DATA_OUT:
 
       (void)USBH_BulkSendData(phost, MSC_Handle->hbot.pbuf,
-                              MSC_Handle->OutEpSize, MSC_Handle->OutPipe, 1U);
+                              USBH_MSC_BOT_GetOutXferLen(MSC_Handle), MSC_Handle->OutPipe, 1U);
 
       MSC_Handle->hbot.state  = BOT_DATA_OUT_WAIT;
       break;
@@ -356,7 +394,7 @@ USBH_StatusTypeDef USBH_MSC_BOT_Process(USBH_HandleTypeDef *phost, uint8_t lun)
         if (MSC_Handle->hbot.cbw.field.DataTransferLength > 0U)
         {
           (void)USBH_BulkSendData(phost, MSC_Handle->hbot.pbuf,
-                                  MSC_Handle->OutEpSize, MSC_Handle->OutPipe, 1U);
+                                  USBH_MSC_BOT_GetOutXferLen(MSC_Handle), MSC_Handle->OutPipe, 1U);
         }
         else
         {

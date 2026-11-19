@@ -98,13 +98,21 @@ EndBSPDependencies */
   */
 uint32_t HID_ReadItem(HID_Report_ItemTypedef *ri, uint8_t ndx)
 {
-  uint32_t val = 0U;
+  uint32_t val;
+  uint64_t acc = 0U;
   uint32_t x = 0U;
+  uint32_t nbytes;
   uint32_t bofs;
   uint8_t *data = ri->data;
   uint8_t shift = ri->shift;
 
   /* get the logical value of the item */
+
+  /* An item value is returned on 32 bits */
+  if ((ri->size == 0U) || (ri->size > 32U))
+  {
+    return (0U);
+  }
 
   /* if this is an array, we may need to offset ri->data.*/
   if (ri->count > 0U)
@@ -122,12 +130,13 @@ uint32_t HID_ReadItem(HID_Report_ItemTypedef *ri, uint8_t ndx)
     data += bofs / 8U;
     shift = (uint8_t)(bofs % 8U);
   }
-  /* read data bytes in little endian order */
-  for (x = 0U; x < (((ri->size & 0x7U) != 0U) ? ((ri->size / 8U) + 1U) : (ri->size / 8U)); x++)
+  /* read data bytes in little endian order: the item starts at bit shift of the first byte */
+  nbytes = ((uint32_t)shift + ri->size + 7U) / 8U;
+  for (x = 0U; x < nbytes; x++)
   {
-    val |= (uint32_t)((uint32_t)(*(data + x)) << (x * 8U));
+    acc |= (uint64_t)(*(data + x)) << (x * 8U);
   }
-  val = (val >> shift) & (((uint32_t)1U << ri->size) - 1U);
+  val = (uint32_t)((acc >> shift) & ((((uint64_t)1U) << ri->size) - 1U));
 
   if ((val < ri->logical_min) || (val > ri->logical_max))
   {
@@ -167,12 +176,20 @@ uint32_t HID_ReadItem(HID_Report_ItemTypedef *ri, uint8_t ndx)
 uint32_t HID_WriteItem(HID_Report_ItemTypedef *ri, uint32_t value, uint8_t ndx)
 {
   uint32_t x;
-  uint32_t mask;
+  uint32_t nbytes;
+  uint64_t mask;
+  uint64_t field;
   uint32_t bofs;
   uint8_t *data = ri->data;
   uint8_t shift = ri->shift;
 
   if ((value < ri->physical_min) || (value > ri->physical_max))
+  {
+    return (1U);
+  }
+
+  /* An item value is given on 32 bits */
+  if ((ri->size == 0U) || (ri->size > 32U))
   {
     return (1U);
   }
@@ -199,14 +216,16 @@ uint32_t HID_WriteItem(HID_Report_ItemTypedef *ri, uint32_t value, uint8_t ndx)
     value = value / ri->resolution;
   }
 
-  /* Write logical value to report in little endian order. */
-  mask = ((uint32_t)1U << ri->size) - 1U;
-  value = (value & mask) << shift;
+  /* Write logical value to report in little endian order: mask and value are both
+     placed at bit shift, so the bits of the neighbouring items are kept */
+  mask = ((((uint64_t)1U) << ri->size) - 1U) << shift;
+  field = ((uint64_t)value << shift) & mask;
+  nbytes = ((uint32_t)shift + ri->size + 7U) / 8U;
 
-  for (x = 0U; x < (((ri->size & 0x7U) != 0U) ? ((ri->size / 8U) + 1U) : (ri->size / 8U)); x++)
+  for (x = 0U; x < nbytes; x++)
   {
-    *(data + x) = (uint8_t)((*(data + x) & ~(mask >> (x * 8U))) |
-                             ((value >> (x * 8U)) & (mask >> (x * 8U))));
+    *(data + x) = (uint8_t)((*(data + x) & (uint8_t)~(uint8_t)(mask >> (x * 8U))) |
+                            (uint8_t)(field >> (x * 8U)));
   }
 
   return 0U;

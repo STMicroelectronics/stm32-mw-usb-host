@@ -83,7 +83,12 @@ static USBH_StatusTypeDef USBH_HID_MouseDecode(USBH_HandleTypeDef *phost);
   */
 HID_MOUSE_Info_TypeDef   mouse_info;
 uint8_t                  mouse_report_data[USBH_HID_MOUSE_REPORT_SIZE];
-uint8_t                  mouse_rx_report_buf[USBH_HID_MOUSE_REPORT_SIZE];
+
+/* This buffer is passed to the HCD; DMA mode requires a 32-bit-aligned address. */
+#if defined(__ICCARM__)
+#pragma data_alignment=4
+#endif
+__ALIGN_BEGIN uint8_t mouse_rx_report_buf[USBH_HID_MOUSE_REPORT_SIZE] __ALIGN_END;
 
 /* Structures defining how to access items in a HID mouse report */
 /* Access button 1 state. */

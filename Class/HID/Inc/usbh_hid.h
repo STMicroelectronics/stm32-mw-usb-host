@@ -304,6 +304,16 @@ USBH_StatusTypeDef USBH_HID_SetIdle(USBH_HandleTypeDef *phost,
                                     uint8_t duration,
                                     uint8_t reportId);
 
+#define USBH_HID_PROTOCOL_BOOT    0U
+#define USBH_HID_PROTOCOL_REPORT  1U
+
+/**
+  * @brief  Set the HID protocol for an interface.
+  * @param  phost: Host handle
+  * @param  protocol: USB HID SET_PROTOCOL wValue; use USBH_HID_PROTOCOL_BOOT
+  *                   (0) or USBH_HID_PROTOCOL_REPORT (1)
+  * @retval USBH Status
+  */
 USBH_StatusTypeDef USBH_HID_SetProtocol(USBH_HandleTypeDef *phost,
                                         uint8_t protocol);
 
@@ -344,4 +354,3 @@ uint16_t  USBH_HID_FifoWrite(FIFO_TypeDef *f, void *buf, uint16_t nbytes);
 /**
   * @}
   */
-

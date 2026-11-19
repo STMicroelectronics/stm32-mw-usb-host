@@ -102,7 +102,7 @@ static USBH_StatusTypeDef USBH_HID_InterfaceDeInit(USBH_HandleTypeDef *phost);
 static USBH_StatusTypeDef USBH_HID_ClassRequest(USBH_HandleTypeDef *phost);
 static USBH_StatusTypeDef USBH_HID_Process(USBH_HandleTypeDef *phost);
 static USBH_StatusTypeDef USBH_HID_SOFProcess(USBH_HandleTypeDef *phost);
-static void USBH_HID_ParseHIDDesc(HID_DescTypeDef *desc, uint8_t *buf);
+static void USBH_HID_ParseHIDDesc(HID_DescTypeDef *desc, uint8_t *buf, uint16_t length);
 
 extern USBH_StatusTypeDef USBH_HID_MouseInit(USBH_HandleTypeDef *phost);
 extern USBH_StatusTypeDef USBH_HID_KeybdInit(USBH_HandleTypeDef *phost);
@@ -310,7 +310,8 @@ static USBH_StatusTypeDef USBH_HID_ClassRequest(USBH_HandleTypeDef *phost)
     case USBH_HID_REQ_INIT:
     case USBH_HID_REQ_GET_HID_DESC:
 
-      USBH_HID_ParseHIDDesc(&HID_Handle->HID_Desc, phost->device.CfgDesc_Raw);
+      USBH_HID_ParseHIDDesc(&HID_Handle->HID_Desc, phost->device.CfgDesc_Raw,
+                            phost->device.CfgDesc.wTotalLength);
 
       HID_Handle->ctl_state = USBH_HID_REQ_GET_REPORT_DESC;
 
@@ -355,8 +356,8 @@ static USBH_StatusTypeDef USBH_HID_ClassRequest(USBH_HandleTypeDef *phost)
       break;
 
     case USBH_HID_REQ_SET_PROTOCOL:
-      /* set protocol */
-      classReqStatus = USBH_HID_SetProtocol(phost, 0U);
+      /* Use the report descriptor parsed above */
+      classReqStatus = USBH_HID_SetProtocol(phost, USBH_HID_PROTOCOL_REPORT);
       if (classReqStatus == USBH_OK)
       {
         HID_Handle->ctl_state = USBH_HID_REQ_IDLE;
@@ -418,27 +419,9 @@ static USBH_StatusTypeDef USBH_HID_Process(USBH_HandleTypeDef *phost)
       break;
 
     case USBH_HID_IDLE:
-      status = USBH_HID_GetReport(phost, 0x01U, 0U, HID_Handle->pData, HID_Handle->length);
-
-      if (status == USBH_OK)
-      {
-        HID_Handle->state = USBH_HID_SYNC;
-      }
-      else if (status == USBH_BUSY)
-      {
-        HID_Handle->state = USBH_HID_IDLE;
-        status = USBH_OK;
-      }
-      else if (status == USBH_NOT_SUPPORTED)
-      {
-        HID_Handle->state = USBH_HID_SYNC;
-        status = USBH_OK;
-      }
-      else
-      {
-        HID_Handle->state = USBH_HID_ERROR;
-        status = USBH_FAIL;
-      }
+      /* Input reports are polled through Interrupt IN; GET_REPORT is not a prerequisite. */
+      HID_Handle->state = USBH_HID_SYNC;
+      status = USBH_OK;
 
 #if (USBH_USE_OS == 1U)
       USBH_OS_PutMessage(phost, USBH_URB_EVENT, 0U, 0U);
@@ -459,7 +442,7 @@ static USBH_StatusTypeDef USBH_HID_Process(USBH_HandleTypeDef *phost)
 
     case USBH_HID_GET_DATA:
       (void)USBH_InterruptReceiveData(phost, HID_Handle->pData,
-                                      (uint8_t)HID_Handle->length,
+                                      HID_Handle->length,
                                       HID_Handle->InPipe);
 
       HID_Handle->state = USBH_HID_POLL;
@@ -691,18 +674,16 @@ USBH_StatusTypeDef USBH_HID_GetReport(USBH_HandleTypeDef *phost,
 USBH_StatusTypeDef USBH_HID_SetProtocol(USBH_HandleTypeDef *phost,
                                         uint8_t protocol)
 {
+  if (protocol > USBH_HID_PROTOCOL_REPORT)
+  {
+    return USBH_FAIL;
+  }
+
   phost->Control.setup.b.bmRequestType = USB_H2D | USB_REQ_RECIPIENT_INTERFACE
                                          | USB_REQ_TYPE_CLASS;
 
   phost->Control.setup.b.bRequest = USB_HID_SET_PROTOCOL;
-  if (protocol != 0U)
-  {
-    phost->Control.setup.b.wValue.w = 0U;
-  }
-  else
-  {
-    phost->Control.setup.b.wValue.w = 1U;
-  }
+  phost->Control.setup.b.wValue.w = protocol;
 
   phost->Control.setup.b.wIndex.w = 0U;
   phost->Control.setup.b.wLength.w = 0U;
@@ -716,15 +697,18 @@ USBH_StatusTypeDef USBH_HID_SetProtocol(USBH_HandleTypeDef *phost,
   *         This function Parse the HID descriptor
   * @param  desc: HID Descriptor
   * @param  buf: Buffer where the source descriptor is available
+  * @param  length: Number of valid configuration descriptor bytes in buf
   * @retval None
   */
-static void USBH_HID_ParseHIDDesc(HID_DescTypeDef *desc, uint8_t *buf)
+static void USBH_HID_ParseHIDDesc(HID_DescTypeDef *desc, uint8_t *buf, uint16_t length)
 {
   USBH_DescHeader_t *pdesc = (USBH_DescHeader_t *)buf;
   uint16_t CfgDescLen;
   uint16_t ptr;
+  uint32_t offset;
 
-  CfgDescLen = LE16(buf + 2U);
+  /* Never scan beyond the parsed configuration descriptor */
+  CfgDescLen = MIN(LE16(buf + 2U), length);
 
   if (CfgDescLen > USB_CONFIGURATION_DESC_SIZE)
   {
@@ -733,6 +717,14 @@ static void USBH_HID_ParseHIDDesc(HID_DescTypeDef *desc, uint8_t *buf)
     while (ptr < CfgDescLen)
     {
       pdesc = USBH_GetNextDesc((uint8_t *)pdesc, &ptr);
+      offset = (uint32_t)((uint8_t *)pdesc - buf);
+
+      /* Stop at the first descriptor that is not entirely available */
+      if (((offset + USB_LEN_DESC_HDR) > CfgDescLen) ||
+          ((pdesc->bDescriptorType == USB_DESC_TYPE_HID) && ((offset + USB_HID_DESC_SIZE) > CfgDescLen)))
+      {
+        break;
+      }
 
       if (pdesc->bDescriptorType == USB_DESC_TYPE_HID)
       {
@@ -837,31 +829,37 @@ void USBH_HID_FifoInit(FIFO_TypeDef *f, uint8_t *buf, uint16_t size)
 uint16_t USBH_HID_FifoRead(FIFO_TypeDef *f, void *buf, uint16_t nbytes)
 {
   uint16_t i;
+  uint16_t next;
   uint8_t *p;
 
   p = (uint8_t *) buf;
 
-  if (f->lock == 0U)
+  /* The FIFO is used by another context: nothing is read and its lock is kept */
+  if (f->lock != 0U)
   {
-    f->lock = 1U;
+    return 0U;
+  }
 
-    for (i = 0U; i < nbytes; i++)
+  f->lock = 1U;
+
+  for (i = 0U; i < nbytes; i++)
+  {
+    if (f->tail != f->head)
     {
-      if (f->tail != f->head)
+      /* Compute the wrapped index first: tail never holds an out-of-range value */
+      next = f->tail + 1U;
+      if (next >= f->size)
       {
-        *p++ = f->buf[f->tail];
-        f->tail++;
+        next = 0U;
+      }
 
-        if (f->tail == f->size)
-        {
-          f->tail = 0U;
-        }
-      }
-      else
-      {
-        f->lock = 0U;
-        return i;
-      }
+      *p++ = f->buf[f->tail];
+      f->tail = next;
+    }
+    else
+    {
+      f->lock = 0U;
+      return i;
     }
   }
 
@@ -881,33 +879,37 @@ uint16_t USBH_HID_FifoRead(FIFO_TypeDef *f, void *buf, uint16_t nbytes)
 uint16_t USBH_HID_FifoWrite(FIFO_TypeDef *f, void *buf, uint16_t  nbytes)
 {
   uint16_t i;
+  uint16_t next;
   uint8_t *p;
 
   p = (uint8_t *) buf;
 
-  if (f->lock == 0U)
+  /* The FIFO is used by another context: nothing is written and its lock is kept */
+  if (f->lock != 0U)
   {
-    f->lock = 1U;
+    return 0U;
+  }
 
-    for (i = 0U; i < nbytes; i++)
+  f->lock = 1U;
+
+  for (i = 0U; i < nbytes; i++)
+  {
+    /* Compute the wrapped index first: head never holds an out-of-range value */
+    next = f->head + 1U;
+    if (next >= f->size)
     {
-      if (((f->head + 1U) == f->tail) ||
-          (((f->head + 1U) == f->size) && (f->tail == 0U)))
-      {
-        f->lock = 0U;
-        return i;
-      }
-      else
-      {
-        f->buf[f->head] = *p++;
-        f->head++;
-
-        if (f->head == f->size)
-        {
-          f->head = 0U;
-        }
-      }
+      next = 0U;
     }
+
+    /* FIFO full */
+    if (next == f->tail)
+    {
+      f->lock = 0U;
+      return i;
+    }
+
+    f->buf[f->head] = *p++;
+    f->head = next;
   }
 
   f->lock = 0U;
@@ -946,4 +948,3 @@ __weak void USBH_HID_EventCallback(USBH_HandleTypeDef *phost)
 /**
   * @}
   */
-

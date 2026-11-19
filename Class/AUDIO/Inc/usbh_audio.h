@@ -581,4 +581,3 @@ void        USBH_AUDIO_BufferEmptyCallback(USBH_HandleTypeDef *phost);
 /**
   * @}
   */
-

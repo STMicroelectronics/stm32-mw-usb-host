@@ -229,6 +229,20 @@ PTP_ContainerTypedef;
 #define PTP_USB_BULK_REQ_LEN                              (PTP_USB_BULK_HDR_LEN + (5U * sizeof(uint32_t)))
 #define PTP_USB_BULK_REQ_RESP_MAX_LEN                     63U
 
+/* Size in bytes of the object buffer given to USBH_PTP_GetObject / USBH_MTP_GetObject.
+   This API has no size argument and the object size reported by the device
+   (ObjectCompressedSize, data container length) cannot be trusted, so the data
+   written by USBH_PTP_GetObject never exceeds this value, nor the size returned by
+   USBH_PTP_GetObjectInfo for the same handle when it is smaller. A larger object
+   is not written: USBH_PTP_GetObject reads it and returns USBH_FAIL.
+   Default: PTP_USB_BULK_PAYLOAD_LEN_READ, one data packet payload. Define it in
+   usbh_conf.h to the size of the application object buffer to receive larger
+   objects. 0 removes the limit: only for applications that allocate the object
+   buffer from the size returned by USBH_PTP_GetObjectInfo. */
+#ifndef USBH_PTP_GETOBJECT_MAX_SIZE
+#define USBH_PTP_GETOBJECT_MAX_SIZE                       PTP_USB_BULK_PAYLOAD_LEN_READ
+#endif /* USBH_PTP_GETOBJECT_MAX_SIZE */
+
 typedef struct
 {
   uint32_t length;
@@ -334,6 +348,14 @@ typedef struct
 
   /* caller object buffer capacity in bytes */
   uint32_t object_max;
+
+  /* handle and size of the object reported by the last USBH_PTP_GetObjectInfo */
+  uint32_t info_handle;
+  uint32_t info_size;
+  uint8_t  info_valid;
+
+  /* set when the object does not fit in the caller buffer: its data is read and dropped */
+  uint8_t  data_discard;
 
 }
 PTP_HandleTypeDef;

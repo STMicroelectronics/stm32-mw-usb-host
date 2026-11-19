@@ -78,6 +78,7 @@ static USBH_StatusTypeDef USBH_TEMPLATE_InterfaceInit(USBH_HandleTypeDef *phost)
 static USBH_StatusTypeDef USBH_TEMPLATE_InterfaceDeInit(USBH_HandleTypeDef *phost);
 static USBH_StatusTypeDef USBH_TEMPLATE_Process(USBH_HandleTypeDef *phost);
 static USBH_StatusTypeDef USBH_TEMPLATE_ClassRequest(USBH_HandleTypeDef *phost);
+static USBH_StatusTypeDef USBH_TEMPLATE_SOFProcess(USBH_HandleTypeDef *phost);
 
 
 USBH_ClassTypeDef  TEMPLATE_Class =
@@ -87,7 +88,9 @@ USBH_ClassTypeDef  TEMPLATE_Class =
   USBH_TEMPLATE_InterfaceInit,
   USBH_TEMPLATE_InterfaceDeInit,
   USBH_TEMPLATE_ClassRequest,
-  USBH_TEMPLATE_Process
+  USBH_TEMPLATE_Process,
+  USBH_TEMPLATE_SOFProcess,
+  NULL,
 };
 /**
   * @}
@@ -151,6 +154,20 @@ static USBH_StatusTypeDef USBH_TEMPLATE_ClassRequest(USBH_HandleTypeDef *phost)
   * @retval USBH Status
   */
 static USBH_StatusTypeDef USBH_TEMPLATE_Process(USBH_HandleTypeDef *phost)
+{
+  /* Prevent unused argument(s) compilation warning */
+  UNUSED(phost);
+
+  return USBH_OK;
+}
+
+/**
+  * @brief  USBH_TEMPLATE_SOFProcess
+  *         The function is for SOF state
+  * @param  phost: Host handle
+  * @retval USBH Status
+  */
+static USBH_StatusTypeDef USBH_TEMPLATE_SOFProcess(USBH_HandleTypeDef *phost)
 {
   /* Prevent unused argument(s) compilation warning */
   UNUSED(phost);
