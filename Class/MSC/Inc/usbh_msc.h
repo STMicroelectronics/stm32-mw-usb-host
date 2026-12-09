@@ -123,7 +123,6 @@ typedef struct _MSC_Process
   MSC_LUNTypeDef       unit[MAX_SUPPORTED_LUN];
   uint16_t             current_lun;
   uint16_t             lun;
-  uint16_t             rw_lun;
   uint32_t             timer;
 }
 MSC_HandleTypeDef;
