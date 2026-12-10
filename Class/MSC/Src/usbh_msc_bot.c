@@ -213,7 +213,6 @@ USBH_StatusTypeDef USBH_MSC_BOT_Process(USBH_HandleTypeDef *phost, uint8_t lun)
   BOT_CSWStatusTypeDef CSW_Status = BOT_CSW_CMD_FAILED;
   USBH_URBStateTypeDef URB_Status = USBH_URB_IDLE;
   MSC_HandleTypeDef *MSC_Handle = (MSC_HandleTypeDef *) phost->pActiveClassData;
-  uint8_t toggle = 0U;
 
   switch (MSC_Handle->hbot.state)
   {
@@ -524,8 +523,8 @@ USBH_StatusTypeDef USBH_MSC_BOT_Process(USBH_HandleTypeDef *phost, uint8_t lun)
 
       if (error == USBH_OK)
       {
-        toggle = USBH_LL_GetToggle(phost, MSC_Handle->OutPipe);
-        (void)USBH_LL_SetToggle(phost, MSC_Handle->OutPipe, 1U - toggle);
+        /* ClearFeature(ENDPOINT_HALT) resets the data toggle to DATA0 (USB 2.0, 9.4.5) */
+        (void)USBH_LL_SetToggle(phost, MSC_Handle->OutPipe, 0U);
         (void)USBH_LL_SetToggle(phost, MSC_Handle->InPipe, 0U);
         MSC_Handle->hbot.state = BOT_ERROR_IN;
       }
