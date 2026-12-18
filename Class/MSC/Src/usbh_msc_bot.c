@@ -507,6 +507,8 @@ USBH_StatusTypeDef USBH_MSC_BOT_Process(USBH_HandleTypeDef *phost, uint8_t lun)
 
       if (error == USBH_OK)
       {
+        /* ClearFeature(ENDPOINT_HALT) resets the data toggle to DATA0 (USB 2.0, 9.4.5) */
+        (void)USBH_LL_SetToggle(phost, MSC_Handle->InPipe, 0U);
         MSC_Handle->hbot.state = BOT_RECEIVE_CSW;
       }
       else if (error == USBH_UNRECOVERED_ERROR)
